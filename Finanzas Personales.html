@@ -104,7 +104,10 @@ body{background:var(--bg);color:var(--text);font-family:var(--sans);min-height:1
       <div class="header-title">Dashboard</div>
       <div class="header-sub">Finanzas Personales</div>
     </div>
-    <div class="tc-badge">TC: $40 UYU/USD</div>
+    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+      <div class="tc-badge">TC: $40 UYU/USD</div>
+      <span id="sync-status" style="font-size:10px;font-family:var(--mono);color:var(--amber)">↻ Sincronizando...</span>
+    </div>
   </div>
 
   <div class="tabs">
@@ -517,58 +520,121 @@ const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto'
 const EGR_CATS = ['Alquiler','Caja','Gastos comunes','UTE','Patente auto','Seguro/Service Auto','Nafta','Antel','Peluqueria','Tarjeta Itau (neto)','Tarjeta Santander','Maestria UM Mama','Maestria UM Papa','Lavadero','IMM','GYM','Porto Seguro','Extras'];
 const BAR_COLORS = ['#7c9cff','#2dd4bf','#a78bfa','#fbbf24','#f87171','#4ade80','#fb923c','#e879f9','#38bdf8','#84cc16','#f472b6','#c084fc','#34d399','#fb7185','#60a5fa','#facc15','#a3e635','#67e8f9'];
 
+// ── SUPABASE CONFIG ──────────────────────────────────────────────────
+const SB_URL  = 'https://zarcdqsdfmhuukckqmvw.supabase.co';
+const SB_KEY  = 'sb_publishable_Ye15CvuhUxR_M24klZ-BUg_33x15cB4';
+const SB_HEADERS = { 'Content-Type':'application/json', 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY };
+const SB_ROW_ID  = 1; // single-row store
+
+async function sbLoad() {
+  try {
+    const r = await fetch(SB_URL+'/rest/v1/estado?id=eq.'+SB_ROW_ID+'&select=data', { headers: SB_HEADERS });
+    const rows = await r.json();
+    if (rows && rows[0] && rows[0].data) return rows[0].data;
+  } catch(e) { console.warn('Supabase load failed, using localStorage', e); }
+  return null;
+}
+
+async function sbSave(data) {
+  try {
+    await fetch(SB_URL+'/rest/v1/estado?id=eq.'+SB_ROW_ID, {
+      method: 'PATCH',
+      headers: { ...SB_HEADERS, 'Prefer':'return=minimal' },
+      body: JSON.stringify({ data })
+    });
+  } catch(e) { console.warn('Supabase save failed', e); }
+  // Always mirror to localStorage as fallback
+  try { localStorage.setItem('fin2026', JSON.stringify(data)); } catch(e) {}
+}
+
 // ── STATE ─────────────────────────────────────────────────────────────
 function loadState() {
   try { return JSON.parse(localStorage.getItem('fin2026') || '{}'); } catch(e) { return {}; }
 }
 function saveState(s) {
+  // Save to localStorage immediately (sync)
   try { localStorage.setItem('fin2026', JSON.stringify(s)); } catch(e) {}
+  // Save to Supabase in background (async)
+  sbSave(s);
 }
 
+// Start with localStorage while Supabase loads
 let S = loadState();
+let _sbLoaded = false;
 
-// Version check — bump when seed data changes
-const DATA_VERSION = 6;
-if (S._v !== DATA_VERSION) {
-  // Migrate legacy flat structure to years-based if needed
-  if (S.facturas || S.egresos || S.inversiones) {
-    if (!S.years) S.years = {};
-    if (!S.years[2026]) S.years[2026] = {};
-    if (S.facturas)    { S.years[2026].facturas    = S.facturas;    delete S.facturas; }
-    if (S.egresos)     { S.years[2026].egresos      = S.egresos;     delete S.egresos; }
-    if (S.inversiones) { S.years[2026].inversiones  = S.inversiones; delete S.inversiones; }
-    if (S.tcMes)       { S.years[2026].tcMes        = S.tcMes;       delete S.tcMes; }
+// Load from Supabase and merge (cloud wins over localStorage)
+async function initFromSupabase() {
+  showSyncStatus('loading');
+  const remote = await sbLoad();
+  if (remote && typeof remote === 'object') {
+    S = remote;
+    // Re-run seeding checks after loading remote state
+    applySeeds();
+    _sbLoaded = true;
+    buildMonthRows();
+    renderAll();
+    showSyncStatus('ok');
+  } else {
+    // No remote data yet — push local state to Supabase
+    await sbSave(S);
+    _sbLoaded = true;
+    showSyncStatus('ok');
   }
-  // Reset egresos seed for 2026 so corrected values apply
-  if (S.years && S.years[2026]) delete S.years[2026].egresos;
-  S._v = DATA_VERSION;
 }
 
-if (!S.years) S.years = {};
-if (!S.years[2026]) S.years[2026] = {};
-const Y26 = S.years[2026];
+function showSyncStatus(state) {
+  const el = document.getElementById('sync-status');
+  if(!el) return;
+  if(state==='loading') { el.textContent='↻ Sincronizando...'; el.style.color='var(--amber)'; }
+  else if(state==='ok')  { el.textContent='✓ Sincronizado';    el.style.color='var(--green)'; setTimeout(()=>{ if(el) el.textContent=''; },2500); }
+  else                   { el.textContent='⚠ Sin conexion';    el.style.color='var(--red)'; }
+}
 
-if (!Y26.facturas) Y26.facturas = {
-  4: [
-    { fuente:'IBF',      mes:4, hon:1400, gas:209, ivaPct:22, irpf:0, total:1917, liquido:1400, iva:308 },
-    { fuente:'Grifelman',mes:4, hon:1000, gas:116, ivaPct:22, irpf:0, total:1336, liquido:1000, iva:220 },
-    { fuente:'Borriero', mes:4, hon:700,  gas:0,   ivaPct:22, irpf:0, total:854,  liquido:700,  iva:154 },
-  ]
-};
-if (!Y26.inversiones) Y26.inversiones = {
-  0:[{desc:'Rendimientos',monto:154}],
-  2:[{desc:'Rendimientos',monto:5746}]
-};
-if (!Y26.egresos) Y26.egresos = {
-  0:{ 'Alquiler':17000,'Caja':3241,'Gastos comunes':4801,'UTE':1897,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':12657,'Antel':797,'Peluqueria':760,'Tarjeta Itau (neto)':24711.62,'Tarjeta Santander':2142,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':2975,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':8130 },
-  1:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2351,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':6640,'Antel':1251,'Peluqueria':0,'Tarjeta Itau (neto)':13950.42,'Tarjeta Santander':1246,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':1750,'IMM':2036,'GYM':2750,'Porto Seguro':2041.08,'Extras':7333.5 },
-  2:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2039,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':3450,'Antel':1650,'Peluqueria':760,'Tarjeta Itau (neto)':36865.92,'Tarjeta Santander':617,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':2160,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':4515 },
-  3:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2341,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':6710,'Antel':1650,'Peluqueria':760,'Tarjeta Itau (neto)':17034.92,'Tarjeta Santander':2710,'Maestria UM Mama':4700,'Maestria UM Papa':4700,'Lavadero':2520,'IMM':2036,'GYM':2750,'Porto Seguro':2041.08,'Extras':10864 },
-  4:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2150,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':3800,'Antel':1650,'Peluqueria':0,'Tarjeta Itau (neto)':-9729.08,'Tarjeta Santander':-4492,'Maestria UM Mama':4700,'Maestria UM Papa':4700,'Lavadero':1080,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':1808 }
-};
-if (!S.nobilis) S.nobilis = { invertido:11000, saldoFinal:11014, depositos:[], saldoFechaUpdate:null };
+// ── SEED DATA ────────────────────────────────────────────────────────
+const DATA_VERSION = 6;
 
+function applySeeds() {
+  if (S._v !== DATA_VERSION) {
+    if (S.facturas || S.egresos || S.inversiones) {
+      if (!S.years) S.years = {};
+      if (!S.years[2026]) S.years[2026] = {};
+      if (S.facturas)    { S.years[2026].facturas   = S.facturas;   delete S.facturas; }
+      if (S.egresos)     { S.years[2026].egresos     = S.egresos;    delete S.egresos; }
+      if (S.inversiones) { S.years[2026].inversiones = S.inversiones;delete S.inversiones; }
+      if (S.tcMes)       { S.years[2026].tcMes       = S.tcMes;     delete S.tcMes; }
+    }
+    if (S.years && S.years[2026]) delete S.years[2026].egresos;
+    S._v = DATA_VERSION;
+  }
+  if (!S.years) S.years = {};
+  if (!S.years[2026]) S.years[2026] = {};
+  const Y26 = S.years[2026];
+  if (!Y26.facturas) Y26.facturas = {
+    4: [
+      { fuente:'IBF',      mes:4, hon:1400, gas:209, ivaPct:22, irpf:0, total:1917, liquido:1400, iva:308 },
+      { fuente:'Grifelman',mes:4, hon:1000, gas:116, ivaPct:22, irpf:0, total:1336, liquido:1000, iva:220 },
+      { fuente:'Borriero', mes:4, hon:700,  gas:0,   ivaPct:22, irpf:0, total:854,  liquido:700,  iva:154 },
+    ]
+  };
+  if (!Y26.inversiones) Y26.inversiones = {
+    0:[{desc:'Rendimientos',monto:154}],
+    2:[{desc:'Rendimientos',monto:5746}]
+  };
+  if (!Y26.egresos) Y26.egresos = {
+    0:{ 'Alquiler':17000,'Caja':3241,'Gastos comunes':4801,'UTE':1897,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':12657,'Antel':797,'Peluqueria':760,'Tarjeta Itau (neto)':24711.62,'Tarjeta Santander':2142,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':2975,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':8130 },
+    1:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2351,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':6640,'Antel':1251,'Peluqueria':0,'Tarjeta Itau (neto)':13950.42,'Tarjeta Santander':1246,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':1750,'IMM':2036,'GYM':2750,'Porto Seguro':2041.08,'Extras':7333.5 },
+    2:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2039,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':3450,'Antel':1650,'Peluqueria':760,'Tarjeta Itau (neto)':36865.92,'Tarjeta Santander':617,'Maestria UM Mama':0,'Maestria UM Papa':0,'Lavadero':2160,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':4515 },
+    3:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2341,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':6710,'Antel':1650,'Peluqueria':760,'Tarjeta Itau (neto)':17034.92,'Tarjeta Santander':2710,'Maestria UM Mama':4700,'Maestria UM Papa':4700,'Lavadero':2520,'IMM':2036,'GYM':2750,'Porto Seguro':2041.08,'Extras':10864 },
+    4:{ 'Alquiler':17000,'Caja':3802,'Gastos comunes':4844,'UTE':2150,'Patente auto':2810,'Seguro/Service Auto':0,'Nafta':3800,'Antel':1650,'Peluqueria':0,'Tarjeta Itau (neto)':-9729.08,'Tarjeta Santander':-4492,'Maestria UM Mama':4700,'Maestria UM Papa':4700,'Lavadero':1080,'IMM':0,'GYM':2750,'Porto Seguro':2041.08,'Extras':1808 }
+  };
+  if (!S.nobilis) S.nobilis = { invertido:11000, saldoFinal:11014, depositos:[], saldoFechaUpdate:null };
+}
+
+applySeeds();
 saveState(S);
+
+// Kick off Supabase sync after seeds applied
+initFromSupabase();
 
 // ── HELPERS ───────────────────────────────────────────────────────────
 const fmt  = (v,d=0) => v==null?'—':'$'+Number(v).toFixed(d).replace(/\B(?=(\d{3})+(?!\d))/g,',');
